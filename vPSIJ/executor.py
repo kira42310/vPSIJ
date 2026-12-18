@@ -29,6 +29,7 @@ class Executor:
     self._server = grpc.server( futures.ThreadPoolExecutor( max_workers = 1 ) )
     self._state = status.new
     self._rpc = rpc
+    self._server_started = False
     updater_pb2_grpc.add_UpdateServiceServicer_to_server( self.updater_servicer( self ), self._server )
 
   def submit( self, 
@@ -62,10 +63,14 @@ class Executor:
     response = subprocess.run( execute_cmd, capture_output = True, text = True )
     if self.job.check_and_get_native_id_from_submit( response.stdout ):
       self.status = status.queuing
-      with open( _working_dir / '/status', 'w' ) as f:
-        f.write( str( self.status.value ) )
+      # Do not overwrite a newer status that the job may have already written
+      try:
+        with open( _working_dir / 'status', 'x' ) as f:
+          f.write( str( self.status.value ) )
+      except FileExistsError:
+        pass
     else:
-      self.status = status.failed
+      self._fail_submission()
       raise Exception( response )
 
   def remote_submit( self, 
@@ -81,8 +86,7 @@ class Executor:
       remote_working_dir: Optional[ str ] = None,
       callback_address: Literal[ 'hostname', 'ip', 'custom' ] = 'hostname', 
       custom_callback_address: Optional[ str ] = None,
-      custom_callback_port: Optional[ str ] = None,
-      updater_ssh_user_address: Optional[ str ] = None
+      custom_callback_port: Optional[ str ] = None
     ):
     # arguments: host, port, username, pkey_loc, data, allow_agent, identity_auth, ssh_timeout
     # prepare parameters
@@ -102,9 +106,6 @@ class Executor:
     # Set status to submiiting
     self.status = status.submitting
 
-    # Formatting the host and port for start a gRPC server and information for call back to update the status
-    host_port = self.format_host_port( callback_address = callback_address, custom_callback_address = custom_callback_address, custom_callback_port = custom_callback_port )
-
     # Make directory at local site
     _working_dir = self.job.work_directory
     Path( _working_dir ).mkdir( parents = True, exist_ok = True )
@@ -118,15 +119,18 @@ class Executor:
       # _remote_dir_base = remote_working_dir + f'/vPSIJ/'
 
     # Generate job scheduler script
-    self.job.generate_template( 
-      f'{host_port[0]}:{host_port[1]}' ,
-      int( secure_channel ), 
-      updater_ssh_user_address = updater_ssh_user_address,
-      remote_dir_base = _remote_dir_base )
+    if self._rpc:
+      # Formatting the host and port for start a gRPC server and information for call back to update the status
+      host_port = self.format_host_port( callback_address = callback_address, custom_callback_address = custom_callback_address, custom_callback_port = custom_callback_port )
+      self.job.generate_template(
+        grpc_server = f'{host_port[0]}:{host_port[1]}',
+        secure_channel = int( secure_channel ),
+        remote_dir_base = _remote_dir_base )
+      # Start gRPC server
+      self.start_grpc_server( '[::]:' + str( host_port[1] ), secure_channel )
+    else:
+      self.job.generate_template( use_rpc = False, remote_dir_base = _remote_dir_base )
     self.job.output_script( output_dir = _working_dir )
-
-    # Start gRPC server
-    self.start_grpc_server( '[::]:' + str( host_port[1] ), secure_channel )
 
     # Create submit command at remote
     submit_cmd = f"{ ' '.join( self.job.submit_cmd ) } { _remote_dir_base }/{ self.job.script_name }"
@@ -145,6 +149,7 @@ class Executor:
       cmd = [ f"rsync -auzr -e 'ssh -p { port }' { _working_dir }/ { ssh_address }:{ _remote_dir_base }/" ]
     response = subprocess.run( cmd, capture_output = True, text = True, shell = True )
     if response.returncode:
+      self._fail_submission()
       raise Exception( 'Scheduler script transfer failed!' )
 
     # Transfer data to remote site
@@ -157,6 +162,7 @@ class Executor:
         cmd = [ f"rsync -auzr -e 'ssh -p { port }' { data } { ssh_address }:{ _remote_dir_base }/data/" ]
       response = subprocess.run( cmd, capture_output = True, text = True, shell = True )
       if response.returncode:
+        self._fail_submission()
         raise Exception( 'Data transfer failed!' )
 
     # Start remote submission
@@ -164,12 +170,21 @@ class Executor:
       cmd = [ f"ssh { ssh_address } '{ submit_cmd }'" ]
     else:
       cmd = [ f"ssh -p { port } { ssh_address } '{ submit_cmd }'"]
-    response = subprocess.run( cmd, capture_output = True, text = True, shell = True, timeout = ssh_timeout )
+    try:
+      response = subprocess.run( cmd, capture_output = True, text = True, shell = True, timeout = ssh_timeout )
+    except subprocess.TimeoutExpired:
+      self._fail_submission()
+      raise
     if self.job.check_and_get_native_id_from_submit( response.stdout ):
       self.status = status.queuing
     else:
-      self.status = status.failed
+      self._fail_submission()
       raise Exception( response.stderr )
+
+  def _fail_submission( self ):
+    # Mark the job as failed and release the gRPC server if it was started
+    self.status = status.failed
+    self.stop_grpc_server()
 
   def wait( self, timeout: Optional[ timedelta ] = None, target_state: Optional[ status ] = None ):
     if not self._rpc:
@@ -184,8 +199,7 @@ class Executor:
         status = self.status
 
         if status.value >= status.completed.value:
-          if self._rpc:
-            self.stop_grpc_server()
+          self.stop_grpc_server()
           return status
         else:
           pass
@@ -193,8 +207,7 @@ class Executor:
         left = end - datetime.now()
         left_seconds = left.total_seconds()
         if left_seconds <= 0:
-          if self._rpc:
-            self.stop_grpc_server()
+          self.stop_grpc_server()
           return None
         self._cv.wait( left_seconds )
 
@@ -209,13 +222,15 @@ class Executor:
 
     try:
       self._server.start()
-    except KeyboardInterrupt:
-      self.stop_grpc_server()
-    except:
-      self.stop_grpc_server()
-    
+    except BaseException:
+      self._server.stop( grace = None )
+      raise
+    self._server_started = True
+
   def stop_grpc_server( self, delay = 5 ):
-    self._server.stop( grace = delay )
+    if self._server_started:
+      self._server.stop( grace = delay )
+      self._server_started = False
 
   @property
   def state( self ):
@@ -232,6 +247,8 @@ class Executor:
       self._cv.notify_all()
 
   def set_RPC( self, enable: bool ):
+    if self._state != status.new:
+      raise Exception( 'set_RPC() must be called before the job is submitted' )
     self._rpc = enable
 
   def _get_hostname_port( self ):

@@ -53,7 +53,8 @@ class Job:
       secure_channel: Literal[ 0, 1 ] = 0, 
       remote_dir_base = None 
     ):
-    tmp = self.spec.__dict__
+    # Copy so that the template context does not leak into the shared job_spec
+    tmp = dict( self.spec.__dict__ )
     tmp[ 'working_directory' ] = self.work_directory
     if( use_rpc ):
       tmp[ 'grpc_server' ] = grpc_server
