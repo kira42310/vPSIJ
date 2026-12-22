@@ -109,6 +109,7 @@ print( res )
 | Argument name | Type | Default | Description |
 | --- | --- | --- | --- |
 | job | vPSIJ.Job | <span style="color:red">Mandatory</span> | Initialize the Executor with a Job |
+| rpc | bool | True | Use gRPC to receive job status updates. If False, no gRPC server is started and the job writes its status to the `status` file in its working directory (`$vPSIJ_REMOTE_DIR/status` for remote_submit). Can also be changed with `set_RPC()` before submission |
 
 ### submit function arguments
 
@@ -118,7 +119,6 @@ print( res )
 | callback_address | 'hostname', 'ip', 'custom' | 'hostname' | The connection address for update the job status as hostname or ip, if the hostname cannot resolve, hostname and ip will translate to hostname or ip of the initialize machine. custom will handle the user select hostname/ip address to the initialize machine | 
 | custom_callback_address | str | None | Address argument when use custom in callback_address |
 | custom_callback_port | str | None | Port argument when use custom in callback_address (If no dedicate port, do not use this parameter the Executor will automatically find the available port) |
-| updater_ssh_user_address | str | None | user@address to update job status through SSH and in case of the job cannot execute '~/vPSIJ_util/grpc/vpsij-updater' |
 
 ### remote_submit function arguments
 
@@ -136,6 +136,5 @@ print( res )
 | callback_address | 'hostname', 'ip', 'custom' | 'hostname' | The connection address for update the job status as hostname or ip, if the hostname cannot resolve, hostname and ip will translate to hostname or ip of the initialize machine. custom will handle the user select hostname/ip address to the initialize machine | 
 | custom_callback_address | str | None | Address argument when use custom in callback_address |
 | custom_callback_port | str | None | Port argument when use custom in callback_address (If no dedicate port, do not use this parameter the Executor will automatically find the available port) |
-| updater_ssh_user_address | str | None | user@address to update job status through SSH and in case of the job cannot execute '~/vPSIJ_util/grpc/vpsij-updater' |
 
 ### More detail later...
