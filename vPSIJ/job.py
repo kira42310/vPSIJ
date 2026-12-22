@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Optional, Literal
 from threading import Condition
 from uuid import uuid4
 from pathlib import Path
@@ -47,12 +47,17 @@ class Job:
     self.status_cmd = self.sche.get_status_cmd()
     self.cancel_cmd = self.sche.get_cancel_cmd()
 
-  def generate_template( self, grpc_server = 'localhost:50051', secure_channel = 0, updater_ssh_user_address = None, remote_dir_base = None ):
+  def generate_template( self, 
+      use_rpc: bool = True, 
+      grpc_server = 'localhost:50051', 
+      secure_channel: Literal[ 0, 1 ] = 0, 
+      remote_dir_base = None 
+    ):
     tmp = self.spec.__dict__
-    tmp[ 'grpc_server' ] = grpc_server
-    tmp[ 'secure_channel' ] = secure_channel
-    if( updater_ssh_user_address is not None ):
-      tmp[ 'updater_ssh_user_address' ] = updater_ssh_user_address
+    tmp[ 'working_directory' ] = self.work_directory
+    if( use_rpc ):
+      tmp[ 'grpc_server' ] = grpc_server
+      tmp[ 'secure_channel' ] = secure_channel
     if( remote_dir_base is not None ):
       tmp[ 'remote_dir_base' ] = remote_dir_base 
     self.script = self.sche.generate_script( tmp )

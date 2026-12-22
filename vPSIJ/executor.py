@@ -3,14 +3,13 @@ from threading import Condition
 from typing import Literal, Optional, Union
 from datetime import timedelta, datetime
 from pathlib import Path
-from pssh.clients import SSHClient
 
 # import os
 import grpc
 import socket
 import subprocess
-import shutil
-import tarfile
+# import shutil
+# import tarfile
 
 from .job import Job
 from .job_status import status
@@ -23,27 +22,24 @@ default_base_dir = '~/vPSIJ'
 
 class Executor:
 
-  def __init__(self, job: Job):
+  def __init__(self, job: Job, rpc: bool = True):
     self.job = job
     self._cv = Condition()
     self._callback = None
     self._server = grpc.server( futures.ThreadPoolExecutor( max_workers = 1 ) )
     self._state = status.new
+    self._rpc = rpc
     updater_pb2_grpc.add_UpdateServiceServicer_to_server( self.updater_servicer( self ), self._server )
 
   def submit( self, 
       secure_channel = False, 
       callback_address: Literal[ 'hostname', 'ip', 'custom' ] = 'hostname', 
       custom_callback_address: Optional[ str ] = None,
-      custom_callback_port: Optional[ str ] = None,
-      updater_ssh_user_address: Optional[ str ] = None
+      custom_callback_port: Optional[ str ] = None
       ):
 
     # Set status to submiiting
     self.status = status.submitting
-
-    # Formatting the host and port for start a gRPC server and information for call back to update the status
-    host_port = self.format_host_port( callback_address = callback_address, custom_callback_address = custom_callback_address, custom_callback_port = custom_callback_port )
 
     # Make directory at local site
     # if self.job.work_directory is None:
@@ -51,17 +47,23 @@ class Executor:
     Path( _working_dir ).mkdir( parents = True, exist_ok = True )
 
     # Generate job scheduler script
-    self.job.generate_template( f'{host_port[0]}:{host_port[1]}' , int( secure_channel ), updater_ssh_user_address )
+    if self._rpc:
+      # Formatting the host and port for start a gRPC server and information for call back to update the status
+      host_port = self.format_host_port( callback_address = callback_address, custom_callback_address = custom_callback_address, custom_callback_port = custom_callback_port )
+      self.job.generate_template( grpc_server = f'{host_port[0]}:{host_port[1]}', secure_channel = int( secure_channel ) )
+      # Start gRPC server
+      self.start_grpc_server( '[::]:' + str( host_port[1] ), secure_channel )
+    else:
+      self.job.generate_template( use_rpc = False )
     self.job.output_script( output_dir = _working_dir )
-
-    # Start gRPC server
-    self.start_grpc_server( '[::]:' + str( host_port[1] ), secure_channel )
 
     # Submit job
     execute_cmd = self.job.submit_cmd + [ f"{ _working_dir }/{ self.job.script_name }" ]
     response = subprocess.run( execute_cmd, capture_output = True, text = True )
     if self.job.check_and_get_native_id_from_submit( response.stdout ):
       self.status = status.queuing
+      with open( _working_dir / '/status', 'w' ) as f:
+        f.write( str( self.status.value ) )
     else:
       self.status = status.failed
       raise Exception( response )
@@ -169,27 +171,9 @@ class Executor:
       self.status = status.failed
       raise Exception( response.stderr )
 
-    # with SSHClient( host = host, port = port, user = username, pkey = pkey_loc, allow_agent = allow_agent, identity_auth = identity_auth, timeout = ssh_timeout  ) as client:
-      # Create directory at remote site
-      # mkdir_out = client.run_command( f'mkdir -p { _remote_dir_base }' )
-      # client.wait_finished( mkdir_out, timeout = 300 )
-      # if mkdir_out.exit_code != 0:
-      #   raise Exception( mkdir_out.stderr )
-
-      # Submit job
-      # cmd_out = client.run_command( submit_cmd )
-      # client.wait_finished( cmd_out, timeout = 300 )
-      # if cmd_out.exit_code != 0:
-      #   raise Exception( next( cmd_out.stderr ) )
-      # # response = subprocess.run( execute_cmd, capture_output = True, text = True )
-      # # response = next( cmd_out.stdout )
-      # if self.job.check_and_get_native_id_from_submit( next( cmd_out.stdout ) ):
-      #   self.status = status.queuing
-      # else:
-      #   self.status = status.failed
-      #   raise Exception( cmd_out.stderr )
-
   def wait( self, timeout: Optional[ timedelta ] = None, target_state: Optional[ status ] = None ):
+    if not self._rpc:
+      return self.status
     start = datetime.now()
     if not timeout:
       timeout = LARGE_TIMEOUT
@@ -200,7 +184,8 @@ class Executor:
         status = self.status
 
         if status.value >= status.completed.value:
-          self.stop_grpc_server()
+          if self._rpc:
+            self.stop_grpc_server()
           return status
         else:
           pass
@@ -208,10 +193,10 @@ class Executor:
         left = end - datetime.now()
         left_seconds = left.total_seconds()
         if left_seconds <= 0:
-          self.stop_grpc_server()
+          if self._rpc:
+            self.stop_grpc_server()
           return None
         self._cv.wait( left_seconds )
-
 
   # def cancel():
   #   pass
@@ -245,6 +230,9 @@ class Executor:
         return
       self._state = new_status
       self._cv.notify_all()
+
+  def set_RPC( self, enable: bool ):
+    self._rpc = enable
 
   def _get_hostname_port( self ):
     hostname = socket.gethostname()
@@ -284,28 +272,6 @@ class Executor:
     else:
       raise Exception( "Please select the callback address by 'hostname' or 'ip' or 'custom' and provide hostname or ip address you want to use")
     return host_port
-
-  # def initialize_remote( self, host_ip_port, username, public_key, remote_directory = 'vPSIJ/' ):
-    # argument: nuPSIJ directory
-    # return list of mkdir command
-    # with ssh
-    #   reate vPSIJ directory
-    #   copy grpc client to the vPSIJ/gRPC_client
-    # with SSHClient( host = host_ip_port, user = username, pkey = public_key ) as client:
-    #   mkdir_out = client.run_command( f"mkdir -p { remote_directory }rpc_client/" )
-    #   client.wait_finished( mkdir_out, timeout = 300 )
-    #   if mkdir_out.exit_code != 0:
-    #     raise Exception( mkdir_out.stderr )
-    #   cp_cmd = client.copy_file( rpc_client_loc, f'{ remote_directory }rpc_client/job_rpc_client' )
-    #   joinall( cp_cmd, raise_error = True )
-    # return [ f"mkdir -p { remote_directory }", ]
-
-  # def reinitialize_remote():
-    # arguments: host_ip_port, username, ssh_key
-    # wtih ssh
-    #   remove the vPSIJ directory
-    #   call initialize_rermote function
-    # pass
 
   class updater_servicer( updater_pb2_grpc.UpdateServiceServicer ):
 
