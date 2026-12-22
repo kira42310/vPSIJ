@@ -17,6 +17,12 @@ vpsij-setup-template = "vPSIJ.setup_template:setup"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[dependency-groups]
+dev = [ "pytest>=8" ]
+
+[tool.pytest.ini_options]
+testpaths = [ "test" ]
+
 [tool.hatch.build.hooks.protobuf]
 dependencies = ["hatch-protobuf"]
 generate_grpc = true
