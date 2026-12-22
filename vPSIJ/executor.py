@@ -136,6 +136,17 @@ class Executor:
     else:
       ssh_address = f'{ username }@{ host }'
 
+    # Create the job directory at remote site.
+    # rsync only creates the last path component, so the parent
+    # directories (e.g. ~/vPSIJ) must exist before the transfer.
+    if port is None:
+      cmd = [ f"ssh { ssh_address } 'mkdir -p { _remote_dir_base }'" ]
+    else:
+      cmd = [ f"ssh -p { port } { ssh_address } 'mkdir -p { _remote_dir_base }'" ]
+    response = subprocess.run( cmd, capture_output = True, text = True, shell = True, timeout = ssh_timeout )
+    if response.returncode:
+      raise Exception( f'Remote directory creation failed! { response.stderr }' )
+
     # Transfer scheduler script to remote
     if port is None:
       # cmd = [ 'rsync', '-auzr', _working_dir, f'{ ssh_address }:{ _remote_dir_base }' ]
